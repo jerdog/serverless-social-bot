@@ -302,9 +302,11 @@ async function generateReply(originalPost, replyContent) {
 // Generate a reply using Workers AI, trying each of getReplyModels() in turn.
 // Returns { text, model } so feedback is recorded against the model that really
 // wrote it, or null.
-async function generateReplyWithModel(originalPost, replyContent) {
+// Pass startsThread when the person wrote to the bot out of the blue, so there is no
+// earlier post to give the model.
+async function generateReplyWithModel(originalPost, replyContent, { startsThread = false } = {}) {
     try {
-        if (!originalPost || !replyContent) {
+        if ((!originalPost && !startsThread) || !replyContent) {
             debug('Missing required content for reply generation', 'error', {
                 hasOriginalPost: !!originalPost,
                 hasReplyContent: !!replyContent
@@ -324,8 +326,10 @@ async function generateReplyWithModel(originalPost, replyContent) {
 
         // Strip HTML, mentions, and extra whitespace from both sides of the thread.
         const clean = (text) => normalizeWhitespace(stripMentions(stripHtml(text)));
-        const cleanOriginal = clean(originalPost);
         const cleanReplyContent = clean(replyContent);
+        const prompt = startsThread
+            ? `Someone wrote this to you: "${cleanReplyContent}"`
+            : `Original post: "${clean(originalPost)}"\nReply to it: "${cleanReplyContent}"`;
 
         // If we're still inside a backoff window, skip the call and use a fallback.
         if (rateLimitState.resetTime && Date.now() < rateLimitState.resetTime) {
@@ -344,7 +348,7 @@ async function generateReplyWithModel(originalPost, replyContent) {
             },
             {
                 role: 'user',
-                content: `Original post: "${cleanOriginal}"\nReply to it: "${cleanReplyContent}"`
+                content: prompt
             }
         ];
 
@@ -423,14 +427,20 @@ async function handleMastodonReply(notification) {
             cleaned: cleanedContent
         });
 
-        // Get the original post we're replying to
+        // Get the original post we're replying to. A mention that starts a new thread
+        // has none, and is answered on its own.
         const originalPostId = notification.status.in_reply_to_id;
+        const startsThread = !originalPostId;
+        if (startsThread && !normalizeWhitespace(stripMentions(cleanedContent))) {
+            debug('Mention has no text to answer, skipping', 'info', { id: notification.id });
+            return;
+        }
         
         // Try to get the original post from our cache first
-        let originalPost = await getOriginalPost('mastodon', originalPostId);
+        let originalPost = startsThread ? null : await getOriginalPost('mastodon', originalPostId);
         
         // If not in cache, fetch it from Mastodon
-        if (!originalPost) {
+        if (!originalPost && !startsThread) {
             debug('Original post not in cache, fetching from Mastodon...', 'info', { originalPostId });
             
             const response = await getMastodonStatus(originalPostId);
@@ -451,7 +461,7 @@ async function handleMastodonReply(notification) {
         }
 
         // If we still don't have the original post, skip
-        if (!originalPost) {
+        if (!originalPost && !startsThread) {
             debug('Could not find original post, skipping', 'warn', { originalPostId });
             return;
         }
@@ -466,7 +476,7 @@ async function handleMastodonReply(notification) {
         }
 
         // Generate and post the reply
-        const generated = await generateReplyWithModel(originalPost, cleanedContent);
+        const generated = await generateReplyWithModel(originalPost, cleanedContent, { startsThread });
         if (!generated) {
             debug('No reply generated', 'warn');
             // Still mark as processed to prevent retries
@@ -483,7 +493,9 @@ async function handleMastodonReply(notification) {
             const response = await postMastodonStatus({
                 status: replyWithMention,
                 in_reply_to_id: notification.status.id,  // Reply to the notification that mentioned us
-                visibility: 'public'
+                // Answer as privately as we were asked: a direct message starts a
+                // thread too, and must not be answered in public.
+                visibility: notification.status.visibility || 'public'
             });
 
             if (!response.ok) {
@@ -501,7 +513,7 @@ async function handleMastodonReply(notification) {
                 platform: 'mastodon',
                 id: postedReply.id,
                 content: replyWithMention,
-                context: originalPost,
+                context: originalPost || cleanedContent,
                 model: generated.model
             });
 
@@ -526,7 +538,7 @@ async function handleMastodonReply(notification) {
                 platform: 'mastodon',
                 id: debugId(),
                 content: replyWithMention,
-                context: originalPost,
+                context: originalPost || cleanedContent,
                 model: generated.model
             });
             // Even in debug mode, mark as replied to prevent duplicate processing

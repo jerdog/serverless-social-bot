@@ -31,6 +31,28 @@ function getMastodonStatus(id) {
     });
 }
 
+// GET the Mastodon account for a handle (`user` or `user@instance`).
+function lookupMastodonAccount(acct) {
+    return fetch(mastodonUrl(`/api/v1/accounts/lookup?acct=${encodeURIComponent(acct)}`), {
+        headers: { 'Authorization': `Bearer ${process.env.MASTODON_ACCESS_TOKEN}` }
+    });
+}
+
+// GET an account's own recent Mastodon posts, without replies or boosts.
+function getMastodonAccountStatuses(id) {
+    return fetch(mastodonUrl(`/api/v1/accounts/${id}/statuses?limit=40&exclude_replies=true&exclude_reblogs=true`), {
+        headers: { 'Authorization': `Bearer ${process.env.MASTODON_ACCESS_TOKEN}` }
+    });
+}
+
+// GET an account's recent Bluesky posts, without replies (reposts are included).
+function getBlueskyAuthorFeed(auth, actor) {
+    const query = new URLSearchParams({ actor, limit: '100', filter: 'posts_no_replies' });
+    return fetch(blueskyUrl(`/xrpc/app.bsky.feed.getAuthorFeed?${query}`), {
+        headers: { 'Authorization': `Bearer ${auth.accessJwt}` }
+    });
+}
+
 // Create an app.bsky.feed.post record on Bluesky. `record` is the post value.
 function createBlueskyRecord(auth, record) {
     return fetch(blueskyUrl('/xrpc/com.atproto.repo.createRecord'), {
@@ -164,6 +186,9 @@ async function getBlueskyAuth() {
 export {
     postMastodonStatus,
     getMastodonStatus,
+    lookupMastodonAccount,
+    getMastodonAccountStatuses,
+    getBlueskyAuthorFeed,
     createBlueskyRecord,
     getMastodonNotifications,
     listBlueskyNotifications,
