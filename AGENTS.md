@@ -96,7 +96,10 @@ HTTP endpoints, and persists state in **Cloudflare KV**.
 - `POST /api/vote` — set a vote: `{ type, id, vote }` (replies also need `platform`), `vote` ∈ `{1,0,-1}`.
 - `POST /api/feedback/clear` — delete all feedback records.
 
-All endpoints are unauthenticated; production is expected to sit behind Cloudflare Access.
+The Worker checks no credentials on any endpoint. Production relies entirely on the
+`serverless-social-bot admin` Cloudflare Access application (configured in Zero
+Trust, not in `wrangler.toml`), which covers the whole Worker and its preview URLs.
+Never remove or bypass it without adding auth in code: `POST /run` publishes publicly.
 
 ## Commands
 

@@ -219,8 +219,25 @@ and shown as a badge, so your votes stay comparable across model swaps. The head
 has **Refresh** (reload latest) and **Clear all** (wipe records) buttons. Export
 the raw labels any time via `GET /api/feedback`.
 
-> Note: like the other endpoints, the dashboard is currently unauthenticated —
-> put it behind Cloudflare Access (or add a token check) before exposing it publicly.
+### Access control
+
+The Worker itself does **not** authenticate any endpoint. In production the whole
+Worker, preview URLs included, sits behind
+[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/):
+the `serverless-social-bot admin` application in Zero Trust allows only the
+owner's email. Sign in at `/dashboard` to use it. Cron runs don't go through Access.
+
+To call a live endpoint from a terminal, sign in with
+[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/):
+
+```bash
+URL=https://<your-worker>.workers.dev
+cloudflared access login "$URL"
+cloudflared access curl "$URL/upload-tweets"
+```
+
+> **If you deploy your own copy, turn on Access first.** Without it anyone can
+> trigger a post, replace the source corpus, or wipe the feedback records.
 
 ## Updating dependencies
 
