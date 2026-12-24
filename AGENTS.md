@@ -34,7 +34,7 @@ HTTP endpoints, and persists state in **Cloudflare KV**.
 | `social.js` | All Mastodon/Bluesky transport: request helpers (statuses, records, notifications, mark-seen) plus `getBlueskyAuth()` and its session cache. Centralizes host resolution and auth headers. |
 | `text.js` | Small composable text helpers (`stripHtml`, `stripMentions`, `normalizeWhitespace`). |
 | `assets/tweets.txt` | Local sample corpus used by tests. |
-| `tests/` | Jest tests: `bot.test.js`, `markov.test.js`, `replies.test.js`, `feedback.test.js`, `text.test.js`, plus `setup.js`. |
+| `tests/` | Jest tests: `bot.test.js`, `markov.test.js`, `replies.test.js`, `feedback.test.js`, `text.test.js`, `dashboard.test.js`, plus `setup.js`. |
 | `scripts/deploy.sh` / `scripts/dev.sh` | Deploy / run `wrangler dev` against a specific Cloudflare account. |
 | `scripts/lib/cloudflare-env.sh` | Shared credential resolver sourced by both scripts (not executable on its own). |
 | `scripts/release.sh` | Version-bump + push release helper (must run on `main`). |
@@ -177,6 +177,13 @@ of ESM + Jest. Run individual tests with, e.g.,
 - **New outbound calls belong in `social.js`**, not inline `fetch` in a feature
   module — that is how host resolution drifted before (one call site hardcoded
   `bsky.social`, others skipped the default).
+- **`dashboard.js` is one template literal**, inline script included, so that script can't
+  use backticks, `${` or unescaped backslashes. Put stored text in with `textContent`
+  only: replies' `context` is written by strangers.
+- **Dashboard accessibility:** keep a visible `<label>` on every control, vote state in
+  `aria-pressed`, a `.vh` suffix naming the item on repeated buttons, 4.5:1 text and 3:1
+  control borders in both color schemes, and no sideways scrolling at 320px. Voting
+  updates buttons in place; rebuilding the list would drop keyboard focus.
 - `process.env` is populated at request/cron time by `setupEnvironment`; it is not
   reliably available at module load. Read env inside handlers/functions.
 - Bluesky post URIs vs. web URLs differ; reply threading uses AT-URIs

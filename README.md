@@ -215,8 +215,13 @@ active button again clears it. **Posts are deduplicated by content** — the sam
 generated text sent to both Mastodon and Bluesky shows as **one card** with both
 platform badges (replies stay per-platform). Every item is also tagged with the
 model that produced it (`markov` for posts, the Workers AI model id for replies)
-and shown as a badge, so your votes stay comparable across model swaps. The header
-has **Refresh** (reload latest) and **Clear all** (wipe records) buttons. Export
+and shown as a badge, so your votes stay comparable across model swaps.
+
+The page has an overview, a **Posts & replies** list you can search and filter by
+kind, rating and model (25 at a time, with **Show more**), a **Votes by model**
+table, and **Manage data**, where **Delete all records** wipes everything after a
+confirmation. **Refresh** at the top reloads the latest. It follows your light or
+dark setting, fits a phone, and works by keyboard alone. Export
 the raw labels any time via `GET /api/feedback`.
 
 ### Access control
