@@ -39,6 +39,7 @@ Cloudflare dashboard for an immediate stop.
 | `social.js` | All Mastodon/Bluesky transport: request helpers (statuses, records, notifications, mark-seen) plus `getBlueskyAuth()` and its session cache. Centralizes host resolution and auth headers. |
 | `text.js` | Small composable text helpers (`stripHtml`, `stripMentions`, `normalizeWhitespace`). |
 | `docs/architecture.md` | Diagrams: system, modules, post and reply flows, KV layout, access, deploys. |
+| `docs/make-your-own.md` | Steps for turning a copy of this repo into another bot. Update it when setup, config names or hardcoded text change. |
 | `assets/tweets.txt` | Local sample corpus used by tests. |
 | `tests/` | Jest tests: `bot.test.js`, `markov.test.js`, `replies.test.js`, `feedback.test.js`, `text.test.js`, `dashboard.test.js`, `network.test.js` (fake `node-fetch`, for anything that calls out), plus `setup.js`. |
 | `scripts/deploy.sh` / `scripts/dev.sh` | Deploy / run `wrangler dev` against a specific Cloudflare account. |

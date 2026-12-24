@@ -13,6 +13,8 @@ flowchart LR
 [docs/architecture.md](docs/architecture.md) has the full set of diagrams: every flow, the modules, what is
 stored where, who can reach which route, and how a change goes live.
 
+**Want your own?** [docs/make-your-own.md](docs/make-your-own.md) goes from cloning this repo to a live bot, step by step.
+
 ## Features
 
 ### Content Generation
@@ -288,35 +290,7 @@ goes red before the deploy build does.
 no staging, so a merge is live at the next cron run. Publishing a GitHub release deploys too, after publishing the
 package to npm.
 
-To set up a copy of your own:
-
-1. Create the two KV namespaces and put their ids in `wrangler.toml`, replacing the ones there:
-   ```bash
-   npx wrangler kv namespace create SOURCE_TWEETS
-   npx wrangler kv namespace create POSTS_KV
-   # and once more each with --preview, for the preview_id values
-   ```
-
-2. Set the secrets:
-   ```bash
-   npx wrangler secret put MASTODON_ACCESS_TOKEN
-   npx wrangler secret put BLUESKY_USERNAME
-   npx wrangler secret put BLUESKY_PASSWORD
-   npx wrangler secret put MASTODON_SOURCE_ACCOUNTS  # optional
-   npx wrangler secret put BLUESKY_SOURCE_ACCOUNTS   # optional
-   npx wrangler secret put EXCLUDED_WORDS            # optional
-   ```
-   `MASTODON_API_URL` and `BLUESKY_API_URL` are plain values under `[vars]` in `wrangler.toml`.
-
-3. Deploy, then turn on [Cloudflare Access](#access-control) straight away:
-   ```bash
-   npm run deploy       # deploys with whatever account wrangler is logged into
-   ```
-
-4. Upload source text, one entry per line. Add `-H "X-Append: false"` to replace the corpus instead:
-   ```bash
-   cloudflared access curl "$URL/upload-tweets" -X POST --data-binary @tweets.txt
-   ```
+To set up a bot of your own, follow [docs/make-your-own.md](docs/make-your-own.md).
 
 ### Deploying to a specific Cloudflare account
 
