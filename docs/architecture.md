@@ -88,8 +88,8 @@ flowchart TD
   dice -->|no| stop["Nothing posted"]
   dice -->|yes| gather["Gather text"]
   gather --> corpus["Stored corpus<br/>SOURCE_TWEETS"]
-  gather --> tl["Mastodon public timeline"]
-  gather --> home["The bot's Bluesky<br/>home timeline"]
+  gather --> tl["Mastodon:<br/>MASTODON_SOURCE_ACCOUNTS,<br/>or the public timeline"]
+  gather --> home["Bluesky:<br/>BLUESKY_SOURCE_ACCOUNTS,<br/>or the home timeline"]
   corpus --> clean["cleanText: remove HTML, links,<br/>mentions, EXCLUDED_WORDS"]
   tl --> clean
   home --> clean
@@ -104,9 +104,10 @@ flowchart TD
 ```
 
 - The two networks are independent: one can fail while the other posts.
-- **`MASTODON_SOURCE_ACCOUNTS` and `BLUESKY_SOURCE_ACCOUNTS` do not choose the source.** They are read and
-  logged, but the fetch uses the two timelines above. To steer the Bluesky side, change who the bot follows.
-- If neither timeline returns anything, five built-in sample sentences are used alongside the corpus.
+- **Source accounts replace the timeline.** When a network has accounts set, only their own recent public posts
+  are read: no replies, reposts, followers-only posts or direct messages. An account that can't be read is logged
+  and skipped. With none set, that network's timeline is used.
+- If neither network returns anything, five built-in sample sentences are used alongside the corpus.
 
 ## Replying
 
@@ -118,9 +119,10 @@ flowchart TD
   mlist -->|"list failed"| halt["Stop: Bluesky is<br/>not checked this time"]
   mlist --> mage{"Newer than 24 hours<br/>and no replied: marker?"}
   mage -->|no| skip["Skip"]
-  mage -->|yes| mparent{"Can the post it<br/>replies to be found?"}
-  mparent -->|"no, or it replies<br/>to nothing"| skip
-  mparent -->|yes| own{"Written by<br/>the bot?"}
+  mage -->|yes| mparent{"Does it reply<br/>to a post?"}
+  mparent -->|"yes, but that post<br/>can't be read"| skip
+  mparent -->|"no: use the<br/>mention alone"| own
+  mparent -->|"yes: use<br/>both posts"| own{"Written by<br/>the bot?"}
   own -->|yes| skip
   own -->|no| gen["Write a reply"]
 
@@ -137,8 +139,9 @@ flowchart TD
   send --> mark["Save the feedback: record and<br/>a permanent replied: marker"]
 ```
 
-- **A Mastodon mention that starts a new thread gets no answer.** The code needs the post being replied to, and
-  a fresh mention has none.
+- **A Mastodon mention that starts a new thread is answered on its own text.** One with no text besides the
+  mention is skipped.
+- **Mastodon answers keep the visibility of the mention.** A direct message gets a direct message back.
 - **Bluesky answers only replies to stored posts.** A plain Bluesky mention is ignored. The bot's own replies
   are not stored, so it does not continue a conversation past one answer. Stored posts older than 24 hours are
   removed when a new one is saved, so a late reply to an old post is usually skipped.
@@ -148,7 +151,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  ask["Original post + the reply to it"] --> wait{"Backing off after<br/>an earlier failure?"}
+  ask["Original post + the reply to it,<br/>or a new mention alone"] --> wait{"Backing off after<br/>an earlier failure?"}
   wait -->|yes| canned["Canned line"]
   wait -->|no| main["WORKERS_AI_MODEL<br/>DeepSeek V4.1 Flash"]
   main -->|"usable text"| done["Reply, tagged<br/>with its model"]

@@ -40,7 +40,7 @@ Cloudflare dashboard for an immediate stop.
 | `text.js` | Small composable text helpers (`stripHtml`, `stripMentions`, `normalizeWhitespace`). |
 | `docs/architecture.md` | Diagrams: system, modules, post and reply flows, KV layout, access, deploys. |
 | `assets/tweets.txt` | Local sample corpus used by tests. |
-| `tests/` | Jest tests: `bot.test.js`, `markov.test.js`, `replies.test.js`, `feedback.test.js`, `text.test.js`, `dashboard.test.js`, plus `setup.js`. |
+| `tests/` | Jest tests: `bot.test.js`, `markov.test.js`, `replies.test.js`, `feedback.test.js`, `text.test.js`, `dashboard.test.js`, `network.test.js` (fake `node-fetch`, for anything that calls out), plus `setup.js`. |
 | `scripts/deploy.sh` / `scripts/dev.sh` | Deploy / run `wrangler dev` against a specific Cloudflare account. |
 | `scripts/lib/cloudflare-env.sh` | Shared credential resolver sourced by both scripts (not executable on its own). |
 | `scripts/release.sh` | Version-bump + push release helper (must run on `main`). |
@@ -81,17 +81,19 @@ the code they describe.
 - **Config object:** `loadConfig()` in `bot.js` validates required env vars and
   builds the module-global `CONFIG`. Call it before anything that reads `CONFIG`.
 - **Posting flow:** `main()` → random gate (`POST_PROBABILITY`, default 0.3) →
-  `fetchTextContent()` (source tweets + the Mastodon public timeline + the bot's Bluesky home timeline) → `generatePost()`
-  (Markov) → `postToSocialMedia()`. `MASTODON_SOURCE_ACCOUNTS` and `BLUESKY_SOURCE_ACCOUNTS` are parsed and
-  logged but do **not** affect what is fetched.
+  `fetchTextContent()` (source tweets + live posts) → `generatePost()`
+  (Markov) → `postToSocialMedia()`. Live posts come from `MASTODON_SOURCE_ACCOUNTS` /
+  `BLUESKY_SOURCE_ACCOUNTS`, or from that network's timeline when unset. **Keep the visibility filter in
+  `fetchMastodonAccountPosts`**: the bot's token can read followers-only posts, which must never feed a public one.
 - **Reply flow:** `checkNotifications()` (in `replies.js`) polls Mastodon/Bluesky
   notifications → `handleMastodonReply` / `handleBlueskyReply` in `replies.js` →
   `generateReply()` (Workers AI via the `AI` binding) → post + mark handled in KV.
   There is no probability gate or excluded-words filter on replies, but
   notifications older than `REPLY_MAX_AGE_HOURS` (default 24) are skipped. The
   real gate on Bluesky is that `notification.reasonSubject` must match a post the
-  bot stored in `POSTS_KV`. On Mastodon the mention must itself be a reply: one that starts a new thread has no
-  parent post to look up, so it gets no answer. If the Mastodon notification call fails, Bluesky is not checked
+  bot stored in `POSTS_KV`. On Mastodon a mention that starts a new thread has no parent post
+  and is answered on its own text. Mastodon replies copy the mention's `visibility`, so a direct message is never
+  answered in public. If the Mastodon notification call fails, Bluesky is not checked
   on that run. Each handled notification is deduped by a
   `replied:<platform>:<id>` KV key — written with **no expiry** once a reply is
   actually posted (platforms keep notifications forever, so an expiring marker
@@ -177,13 +179,14 @@ here. Publishing a GitHub release also deploys, through `publish.yml`.
 
 ## Testing notes
 
+- A new module also goes in `files` in `package.json`, or the npm package breaks. `network.test.js` checks this.
+
 - Jest is configured in `package.json` (`testMatch: **/tests/**/*.test.js`).
 - Tests set a fixed `TEST_ENV` and use `assets/tweets.txt` as the corpus. Some
   tests fall back to inline sample data if a corpus file is missing, so a passing
   test does not always prove file loading works — assert explicitly when it matters.
-- There is no network mocking layer; tests avoid real API calls by exercising pure
-  functions (`cleanText`, `MarkovChain`, `generatePost`). Keep new unit tests
-  network-free, or add mocking, rather than hitting live services.
+- Tests never touch live services. Most exercise pure functions (`cleanText`, `MarkovChain`, `generatePost`);
+  `network.test.js` replaces `node-fetch` with a fake, so put tests of anything that calls out there.
 
 ## Gotchas
 

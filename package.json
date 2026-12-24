@@ -27,6 +27,7 @@
     "bot.js",
     "worker.js",
     "replies.js",
+    "posts.js",
     "kv.js",
     "feedback.js",
     "dashboard.js",

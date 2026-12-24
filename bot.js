@@ -3,7 +3,14 @@ import { debug } from './log.js';
 import { getSourceTweets } from './kv.js';
 import { storeRecentPost } from './posts.js';
 import { recordContent } from './feedback.js';
-import { postMastodonStatus, createBlueskyRecord, getBlueskyAuth } from './social.js';
+import {
+    postMastodonStatus,
+    createBlueskyRecord,
+    getBlueskyAuth,
+    lookupMastodonAccount,
+    getMastodonAccountStatuses,
+    getBlueskyAuthorFeed
+} from './social.js';
 
 // HTML processing functions
 // Static entity map, defined once at module scope (cleanText runs it over every
@@ -56,6 +63,11 @@ function stripHtmlTags(text) {
     return text.replace(/\s+/g, ' ').trim();
 }
 
+// Parse a comma-separated list of handles; the leading @ is optional.
+function parseAccounts(value) {
+    return (value || '').split(',').map(a => a.trim().replace(/^@/, '')).filter(a => a.length > 0);
+}
+
 // Configuration loader
 async function loadConfig() {
     const requiredVars = [
@@ -86,13 +98,8 @@ async function loadConfig() {
     }
 
     // Parse optional array parameters
-    const mastodonSourceAccounts = process.env.MASTODON_SOURCE_ACCOUNTS
-        ? process.env.MASTODON_SOURCE_ACCOUNTS.split(',').map(a => a.trim())
-        : ['Mastodon.social'];
-    
-    const blueskySourceAccounts = process.env.BLUESKY_SOURCE_ACCOUNTS
-        ? process.env.BLUESKY_SOURCE_ACCOUNTS.split(',').map(a => a.trim())
-        : ['bsky.social'];
+    const mastodonSourceAccounts = parseAccounts(process.env.MASTODON_SOURCE_ACCOUNTS);
+    const blueskySourceAccounts = parseAccounts(process.env.BLUESKY_SOURCE_ACCOUNTS);
 
     // Parse optional string parameters
     const excludedWords = process.env.EXCLUDED_WORDS
@@ -341,76 +348,101 @@ async function fetchTextContent(env) {
     return [...posts, ...sourceTweets];
 }
 
+// Parse a platform response, or throw with the reason it failed.
+async function readJson(response, what) {
+    if (!response.ok) {
+        throw new Error(`${what}: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`);
+    }
+    return response.json();
+}
+
+const cleanAll = (texts) => texts.map(cleanText).filter(text => text.length > 0);
+
+// Fetch each account separately so one bad handle doesn't lose the others.
+async function fetchFromAccounts(accounts, fetchAccount) {
+    const results = await Promise.all(accounts.map(async (account) => {
+        try {
+            return await fetchAccount(account);
+        } catch (error) {
+            debug(`Error fetching source account ${account}: ${error.message}`, 'error');
+            return [];
+        }
+    }));
+    return results.flat();
+}
+
+async function fetchMastodonAccountPosts(account) {
+    const { id } = await readJson(await lookupMastodonAccount(account), 'Mastodon account lookup');
+    const statuses = await readJson(await getMastodonAccountStatuses(id), 'Mastodon account posts');
+    // The bot's token can also see followers-only posts from accounts it follows,
+    // and direct messages. Those must never feed a public post.
+    return cleanAll(statuses
+        .filter(status => status.visibility === 'public' || status.visibility === 'unlisted')
+        .map(status => status.content));
+}
+
+async function fetchBlueskyAccountPosts(auth, account) {
+    const { feed } = await readJson(await getBlueskyAuthorFeed(auth, account), 'Bluesky account posts');
+    // `reason` marks a repost: someone else's words.
+    return cleanAll(feed.filter(item => !item.reason).map(item => item.post?.record?.text));
+}
+
+async function fetchMastodonTimeline() {
+    const response = await fetch(`${CONFIG.mastodon.url}/api/v1/timelines/public`, {
+        headers: {
+            'Authorization': `Bearer ${CONFIG.mastodon.token}`,
+            'Accept': 'application/json'
+        }
+    });
+    const statuses = await readJson(response, 'Mastodon timeline');
+    return cleanAll(statuses.map(status => status?.content));
+}
+
+async function fetchBlueskyTimeline(auth) {
+    const response = await fetch(`${CONFIG.bluesky.service}/xrpc/app.bsky.feed.getTimeline`, {
+        headers: { 'Authorization': `Bearer ${auth.accessJwt}` }
+    });
+    const { feed } = await readJson(response, 'Bluesky timeline');
+    return cleanAll(feed.map(item => item?.post?.record?.text));
+}
+
+// Live posts to learn from: the configured source accounts, or a network's timeline
+// when it has none.
 async function fetchRecentPosts() {
     try {
         const posts = [];
         
-        // Log source accounts
-        debug(`Fetching posts from Bluesky accounts:\n ${CONFIG.blueskySourceAccounts.join('\n  - ')}`, 'info');
-        debug(`Fetching posts from Mastodon accounts:\n ${CONFIG.mastodonSourceAccounts.join('\n  - ')}`, 'info');
+        const { mastodonSourceAccounts, blueskySourceAccounts } = CONFIG;
+        debug('Fetching source posts', 'info', {
+            mastodon: mastodonSourceAccounts.length > 0 ? mastodonSourceAccounts : 'public timeline',
+            bluesky: blueskySourceAccounts.length > 0 ? blueskySourceAccounts : 'home timeline'
+        });
 
         try {
-            // Fetch from Mastodon
-            const mastodonResponse = await fetch(`${CONFIG.mastodon.url}/api/v1/timelines/public`, {
-                headers: {
-                    'Authorization': `Bearer ${CONFIG.mastodon.token}`,
-                    'Accept': 'application/json'
-                }
-            });
-            
-            if (!mastodonResponse.ok) {
-                const errorData = await mastodonResponse.json();
-                debug('Mastodon API error', 'error', errorData);
-                throw new Error(`Mastodon API error: ${errorData.error || 'Unknown error'}`);
-            }
-
-            const mastodonData = await mastodonResponse.json();
-            
-            if (Array.isArray(mastodonData)) {
-                const mastodonPosts = mastodonData
-                    .filter(post => post && post.content)
-                    .map(post => cleanText(post.content))
-                    .filter(text => text.length > 0);
-                debug(`Processed ${mastodonPosts.length} valid Mastodon posts`, 'verbose');
-                posts.push(...mastodonPosts);
-            } else {
-                debug('Unexpected Mastodon API response format', 'error', mastodonData);
-            }
+            const mastodonPosts = mastodonSourceAccounts.length > 0
+                ? await fetchFromAccounts(mastodonSourceAccounts, fetchMastodonAccountPosts)
+                : await fetchMastodonTimeline();
+            debug(`Processed ${mastodonPosts.length} valid Mastodon posts`, 'verbose');
+            posts.push(...mastodonPosts);
         } catch (error) {
             debug(`Error fetching Mastodon posts: ${error.message}`, 'error');
         }
-        
+
         try {
-            // Get Bluesky auth token
             const blueskyAuth = await getBlueskyAuth();
             if (!blueskyAuth || !blueskyAuth.accessJwt) {
                 debug('Skipping Bluesky fetch due to authentication failure', 'error');
             } else {
-                // Fetch from Bluesky
-                const blueskyResponse = await fetch(`${CONFIG.bluesky.service}/xrpc/app.bsky.feed.getTimeline`, {
-                    method: 'GET',
-                    headers: {
-                        'Authorization': `Bearer ${blueskyAuth.accessJwt}`
-                    }
-                });
-
-                const blueskyData = await blueskyResponse.json();
-                
-                if (blueskyData && blueskyData.feed && Array.isArray(blueskyData.feed)) {
-                    const blueskyPosts = blueskyData.feed
-                        .filter(item => item && item.post && item.post.record && item.post.record.text)
-                        .map(item => cleanText(item.post.record.text))
-                        .filter(text => text.length > 0);
-                    debug(`Processed ${blueskyPosts.length} valid Bluesky posts`, 'verbose');
-                    posts.push(...blueskyPosts);
-                } else {
-                    debug('Unexpected Bluesky API response format', 'error', blueskyData);
-                }
+                const blueskyPosts = blueskySourceAccounts.length > 0
+                    ? await fetchFromAccounts(blueskySourceAccounts, account => fetchBlueskyAccountPosts(blueskyAuth, account))
+                    : await fetchBlueskyTimeline(blueskyAuth);
+                debug(`Processed ${blueskyPosts.length} valid Bluesky posts`, 'verbose');
+                posts.push(...blueskyPosts);
             }
         } catch (error) {
             debug(`Error fetching Bluesky posts: ${error.message}`, 'error');
         }
-        
+
         const validPosts = posts.filter(text => text && text.length > 0);
         debug(`Successfully fetched ${validPosts.length} total posts from social media`, 'info');
         
@@ -656,4 +688,4 @@ async function main(env) {
 }
 
 // Export for worker
-export { main, MarkovChain, generatePost, loadConfig, cleanText };
+export { main, MarkovChain, generatePost, loadConfig, cleanText, fetchRecentPosts };

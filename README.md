@@ -28,7 +28,7 @@ stored where, who can reach which route, and how a change goes live.
 
 ### AI-Powered Reply Generation
 - Generates witty, contextual replies using Cloudflare Workers AI (DeepSeek V4.1 Flash)
-- Replies to Mastodon mentions made inside a thread, and to Bluesky replies on the bot's own posts
+- Replies to Mastodon mentions, and to Bluesky replies on the bot's own posts
 - Replies once per notification (tracked in KV, so re-running is safe)
 - Falls back to a second model, then to a short canned line, if the model is unavailable
 - Test endpoint (`/test-reply`) for trying replies before posting
@@ -47,7 +47,8 @@ stored where, who can reach which route, and how a change goes live.
 
 ### Optional Environment Variables
 
-- `MASTODON_SOURCE_ACCOUNTS`, `BLUESKY_SOURCE_ACCOUNTS` - Read and logged, but **not used yet**: the bot learns from the stored corpus, the Mastodon public timeline and its own Bluesky home timeline
+- `MASTODON_SOURCE_ACCOUNTS` - Mastodon accounts to learn from, comma-separated (`@user` or `@user@instance`). Unset: the instance's public timeline
+- `BLUESKY_SOURCE_ACCOUNTS` - Bluesky accounts to learn from, comma-separated (`@user.bsky.social`). Unset: the bot's home timeline
 - `EXCLUDED_WORDS` - Words removed from the text posts are generated from (replies are not filtered)
 - `DEBUG_MODE` - When set to 'true', prevents actual posting and enables detailed logging
 - `DEBUG_LEVEL` - Log level: `verbose`, `info` (default), `warn` or `error`
@@ -301,6 +302,8 @@ To set up a copy of your own:
    npx wrangler secret put MASTODON_ACCESS_TOKEN
    npx wrangler secret put BLUESKY_USERNAME
    npx wrangler secret put BLUESKY_PASSWORD
+   npx wrangler secret put MASTODON_SOURCE_ACCOUNTS  # optional
+   npx wrangler secret put BLUESKY_SOURCE_ACCOUNTS   # optional
    npx wrangler secret put EXCLUDED_WORDS            # optional
    ```
    `MASTODON_API_URL` and `BLUESKY_API_URL` are plain values under `[vars]` in `wrangler.toml`.
@@ -343,7 +346,7 @@ token and find the account id.
 
 - The bot posts with probability `POST_PROBABILITY` (default 30%) each time it runs
 - When posting, it will attempt to post to both Mastodon and Bluesky
-- Generated content is based on the uploaded corpus, the Mastodon public timeline and the bot's Bluesky home timeline
+- Generated content is based on the uploaded corpus plus recent posts from the source accounts, or from a network's timeline if it has none set. Only public posts are used, never replies or reposts by those accounts
 - Content is filtered to remove excluded words
 - Debug logs show the random percentage and whether a post was attempted
 
@@ -367,10 +370,11 @@ notification passes the checks below, the bot replies.
 **Mastodon** — processes `mention` notifications:
 1. Skips if the notification is older than `REPLY_MAX_AGE_HOURS` (default 24).
 2. Skips if already handled (KV key `replied:mastodon:<notification id>`).
-3. Looks up the post being replied to (memory cache → KV → Mastodon API).
-   A mention that starts a new thread has no such post, so it is skipped.
+3. Looks up the post being replied to (memory cache → KV → Mastodon API). A mention
+   that starts a new thread has none and is answered on its own text.
 4. Skips if the bot wrote the mention itself (avoids self-conversation).
-5. Generates a reply and posts it as `@user <reply>`, threaded to the mention.
+5. Generates a reply and posts it as `@user <reply>`, threaded to the mention and with
+   the same visibility, so a direct message is answered privately.
 
 **Bluesky** — processes `reply` notifications:
 1. **Only replies to threads on the bot's own posts** — the reply target
