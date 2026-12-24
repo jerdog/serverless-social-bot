@@ -53,11 +53,38 @@ describe('generateReply (Workers AI)', () => {
             }
         });
         await generateReply('orig', 'reply');
-        expect(captured.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+        expect(captured.model).toBe('@cf/deepseek-ai/deepseek-v4.1-flash-1214');
         expect(captured.opts.max_tokens).toBe(200);
         expect(captured.opts.temperature).toBeCloseTo(0.7);
+        // Reasoning has to be off or a 200-token budget returns empty content.
+        expect(captured.opts.reasoning_effort).toBe('none');
+        expect(captured.opts.chat_template_kwargs).toEqual({ enable_thinking: false });
         expect(Array.isArray(captured.opts.messages)).toBe(true);
         expect(captured.opts.messages[0].role).toBe('system');
+    });
+
+    test('uses the fallback model when the main one is retired', async () => {
+        const models = [];
+        initAI({
+            run: async (model) => {
+                models.push(model);
+                if (models.length === 1) {
+                    throw new Error('Model has been deprecated');
+                }
+                return { response: 'still witty' };
+            }
+        });
+        expect(await generateReply('orig', 'reply')).toBe('still witty');
+        expect(models).toEqual([
+            '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
+            '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+        ]);
+    });
+
+    test('uses the fallback model when the main one returns nothing', async () => {
+        let calls = 0;
+        initAI({ run: async () => (++calls === 1 ? { choices: [{ message: { content: null } }] } : { response: 'backup' }) });
+        expect(await generateReply('orig', 'reply')).toBe('backup');
     });
 
     test('strips mentions and wrapping quotes from the output', async () => {
@@ -77,7 +104,7 @@ describe('generateReply (Workers AI)', () => {
         expect(await generateReply('orig', 'reply')).toBeNull();
     });
 
-    test('falls back and backs off when the model call fails', async () => {
+    test('falls back and backs off when every model call fails', async () => {
         let calls = 0;
         initAI({
             run: async () => {
@@ -88,12 +115,12 @@ describe('generateReply (Workers AI)', () => {
         const first = await generateReply('orig', 'reply');
         expect(typeof first).toBe('string');
         expect(first.length).toBeGreaterThan(0);
-        expect(calls).toBe(1);
+        expect(calls).toBe(2); // main model, then the fallback model
 
         // Second call stays within the backoff window: no model call, still a fallback.
         const second = await generateReply('orig', 'reply');
         expect(typeof second).toBe('string');
-        expect(calls).toBe(1);
+        expect(calls).toBe(2); // main model, then the fallback model
     });
 });
 

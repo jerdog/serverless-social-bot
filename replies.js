@@ -23,11 +23,27 @@ function debugId() {
     return `debug-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 }
 
-// Default Workers AI text-generation model. Llama 3.3 70B (fp8, speed-optimized)
-// gives large-model quality for short, quippy replies without a thinking mode —
-// reasoning models burn their whole token budget before answering, which costs
-// more and is wasted on a one-liner. Override via WORKERS_AI_MODEL.
-const DEFAULT_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+// Default Workers AI text-generation model. DeepSeek ids are dated releases that
+// Cloudflare retires within weeks of the next one, and there is no supported
+// "latest" id, so this needs bumping (see README). Override via WORKERS_AI_MODEL.
+const DEFAULT_AI_MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
+
+// Tried when the main model errors or returns nothing — a retired model id must
+// not surface as a canned "circuits overloaded" line in public. Override via
+// WORKERS_AI_FALLBACK_MODEL.
+const DEFAULT_AI_FALLBACK_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+
+// Model label recorded for a canned line, so votes on it don't count for a model.
+const CANNED_MODEL = 'canned';
+
+// Reasoning is on by default for most current models and spends the whole token
+// budget before a one-line quip gets written. Models disagree on the switch
+// (DeepSeek reads reasoning_effort, Gemma 4 only chat_template_kwargs) and ignore
+// the one they don't know, so both are always sent.
+const NO_THINKING = {
+    reasoning_effort: 'none',
+    chat_template_kwargs: { enable_thinking: false }
+};
 
 // Workers AI binding (env.AI), injected by the Worker at request/cron time.
 let aiBinding = null;
@@ -35,10 +51,12 @@ function initAI(binding) {
     aiBinding = binding;
 }
 
-// The Workers AI model currently used for replies (also stored on feedback
-// records so votes can be compared across model swaps).
-function getReplyModel() {
-    return process.env.WORKERS_AI_MODEL || DEFAULT_AI_MODEL;
+// Workers AI models to try for a reply, in order.
+function getReplyModels() {
+    return [...new Set([
+        process.env.WORKERS_AI_MODEL || DEFAULT_AI_MODEL,
+        process.env.WORKERS_AI_FALLBACK_MODEL || DEFAULT_AI_FALLBACK_MODEL
+    ])];
 }
 
 // Workers AI returns different shapes depending on the model. Classic
@@ -226,8 +244,65 @@ function getFallbackResponse() {
     return fallbackResponses[index];
 }
 
-// Generate a reply using Workers AI (see DEFAULT_AI_MODEL above).
+// Ask one model for a reply. Returns '' when it answered with nothing usable;
+// throws when the call itself failed.
+async function runReplyModel(model, messages) {
+    const maxTokens = parseInt(process.env.AI_MAX_TOKENS || '200', 10);
+    const temperature = parseFloat(process.env.AI_TEMPERATURE || '0.7');
+    const result = await aiBinding.run(model, {
+        messages,
+        max_tokens: maxTokens,
+        temperature,
+        ...NO_THINKING
+    });
+
+    const reply = extractReplyText(result);
+    if (!reply) {
+        // console.log truncates nested objects to [Object], which hides the
+        // actual shape — describe it explicitly so failures are diagnosable.
+        const choice = Array.isArray(result?.choices) ? result.choices[0] : null;
+        const message = choice?.message || {};
+        debug('No reply generated from Workers AI', 'warn', {
+            model,
+            finishReason: choice?.finish_reason,
+            choiceKeys: choice ? Object.keys(choice) : null,
+            messageKeys: Object.keys(message),
+            contentLength: typeof message.content === 'string' ? message.content.length : null,
+            reasoningLength: typeof message.reasoning_content === 'string' ? message.reasoning_content.length : null,
+            usage: result?.usage,
+            hint: choice?.finish_reason === 'length'
+                ? 'Model hit max_tokens before answering (thinking mode). Raise AI_MAX_TOKENS.'
+                : undefined
+        });
+        return '';
+    }
+
+    // A reply cut off at the token limit reads badly; surface it so
+    // AI_MAX_TOKENS can be raised.
+    if (result?.choices?.[0]?.finish_reason === 'length') {
+        debug('Workers AI response hit the token limit; consider raising AI_MAX_TOKENS', 'warn', {
+            model,
+            maxTokens,
+            completionTokens: result?.usage?.completion_tokens
+        });
+    }
+
+    // Clean up any remaining mentions or wrapping quotes.
+    return stripMentions(reply)
+        .replace(/^["']|["']$/g, '')
+        .trim();
+}
+
+// Generate a reply and return just its text (null if there is none).
 async function generateReply(originalPost, replyContent) {
+    const generated = await generateReplyWithModel(originalPost, replyContent);
+    return generated ? generated.text : null;
+}
+
+// Generate a reply using Workers AI, trying each of getReplyModels() in turn.
+// Returns { text, model } so feedback is recorded against the model that really
+// wrote it, or null.
+async function generateReplyWithModel(originalPost, replyContent) {
     try {
         if (!originalPost || !replyContent) {
             debug('Missing required content for reply generation', 'error', {
@@ -257,7 +332,7 @@ async function generateReply(originalPost, replyContent) {
             debug('Workers AI backing off, using fallback response', 'warn', {
                 resetTime: new Date(rateLimitState.resetTime).toISOString()
             });
-            return getFallbackResponse();
+            return { text: getFallbackResponse(), model: CANNED_MODEL };
         }
 
         // Tight system prompt keeps input tokens (and latency) low; the reply
@@ -273,68 +348,40 @@ async function generateReply(originalPost, replyContent) {
             }
         ];
 
-        const model = getReplyModel();
-        const maxTokens = parseInt(process.env.AI_MAX_TOKENS || '200', 10);
-        const temperature = parseFloat(process.env.AI_TEMPERATURE || '0.7');
-
-        let result;
-        try {
-            result = await aiBinding.run(model, { messages, max_tokens: maxTokens, temperature });
-        } catch (aiError) {
-            // Treat inference/capacity errors as a signal to back off exponentially.
-            rateLimitState.resetTime = Date.now() + rateLimitState.backoffMinutes * 60 * 1000;
-            debug('Workers AI call failed, backing off', 'warn', {
-                error: aiError.message,
-                backoffMinutes: rateLimitState.backoffMinutes,
-                resetTime: new Date(rateLimitState.resetTime).toISOString()
-            });
-            rateLimitState.backoffMinutes = Math.min(
-                rateLimitState.backoffMinutes * 2,
-                rateLimitState.maxBackoffMinutes
-            );
-            return getFallbackResponse();
+        const models = getReplyModels();
+        let failures = 0;
+        for (const model of models) {
+            try {
+                const text = await runReplyModel(model, messages);
+                if (text) {
+                    rateLimitState.backoffMinutes = INITIAL_BACKOFF_MINUTES;
+                    rateLimitState.resetTime = null;
+                    debug('Generated reply', 'info', { model, reply: text });
+                    return { text, model };
+                }
+            } catch (aiError) {
+                failures++;
+                debug('Workers AI call failed', 'warn', { model, error: aiError.message });
+            }
         }
 
-        // Successful call — clear any backoff state.
-        rateLimitState.backoffMinutes = INITIAL_BACKOFF_MINUTES;
-        rateLimitState.resetTime = null;
-
-        const reply = extractReplyText(result);
-        if (!reply) {
-            // console.log truncates nested objects to [Object], which hides the
-            // actual shape — describe it explicitly so failures are diagnosable.
-            const choice = Array.isArray(result?.choices) ? result.choices[0] : null;
-            const message = choice?.message || {};
-            debug('No reply generated from Workers AI', 'warn', {
-                finishReason: choice?.finish_reason,
-                choiceKeys: choice ? Object.keys(choice) : null,
-                messageKeys: Object.keys(message),
-                contentLength: typeof message.content === 'string' ? message.content.length : null,
-                reasoningLength: typeof message.reasoning_content === 'string' ? message.reasoning_content.length : null,
-                usage: result?.usage,
-                hint: choice?.finish_reason === 'length'
-                    ? 'Model hit max_tokens before answering (thinking mode). Raise AI_MAX_TOKENS.'
-                    : undefined
-            });
+        if (failures < models.length) {
+            // At least one model is reachable but had nothing to say.
             return null;
         }
 
-        // A reply cut off at the token limit reads badly; surface it so
-        // AI_MAX_TOKENS can be raised.
-        if (result?.choices?.[0]?.finish_reason === 'length') {
-            debug('Workers AI response hit the token limit; consider raising AI_MAX_TOKENS', 'warn', {
-                maxTokens,
-                completionTokens: result?.usage?.completion_tokens
-            });
-        }
-
-        // Clean up any remaining mentions or wrapping quotes.
-        const cleanReply = stripMentions(reply)
-            .replace(/^["']|["']$/g, '')
-            .trim();
-
-        debug('Generated reply', 'info', { reply: cleanReply });
-        return cleanReply;
+        // Every model failed: treat it as a capacity problem and back off exponentially.
+        rateLimitState.resetTime = Date.now() + rateLimitState.backoffMinutes * 60 * 1000;
+        debug('All Workers AI models failed, backing off', 'warn', {
+            models,
+            backoffMinutes: rateLimitState.backoffMinutes,
+            resetTime: new Date(rateLimitState.resetTime).toISOString()
+        });
+        rateLimitState.backoffMinutes = Math.min(
+            rateLimitState.backoffMinutes * 2,
+            rateLimitState.maxBackoffMinutes
+        );
+        return { text: getFallbackResponse(), model: CANNED_MODEL };
     } catch (error) {
         debug('Error generating reply:', 'error', error);
         return null;
@@ -419,8 +466,8 @@ async function handleMastodonReply(notification) {
         }
 
         // Generate and post the reply
-        const reply = await generateReply(originalPost, cleanedContent);
-        if (!reply) {
+        const generated = await generateReplyWithModel(originalPost, cleanedContent);
+        if (!generated) {
             debug('No reply generated', 'warn');
             // Still mark as processed to prevent retries
             await markReplied(replyKey);
@@ -429,7 +476,7 @@ async function handleMastodonReply(notification) {
 
         // Add the user mention to the reply
         const userHandle = notification.account?.acct || notification.account?.username;
-        const replyWithMention = `@${userHandle} ${reply}`;
+        const replyWithMention = `@${userHandle} ${generated.text}`;
 
         // Post the reply
         if (process.env.DEBUG_MODE !== 'true') {
@@ -455,7 +502,7 @@ async function handleMastodonReply(notification) {
                 id: postedReply.id,
                 content: replyWithMention,
                 context: originalPost,
-                model: getReplyModel()
+                model: generated.model
             });
 
             // Permanent: we really replied, and this notification stays in the
@@ -480,7 +527,7 @@ async function handleMastodonReply(notification) {
                 id: debugId(),
                 content: replyWithMention,
                 context: originalPost,
-                model: getReplyModel()
+                model: generated.model
             });
             // Even in debug mode, mark as replied to prevent duplicate processing
             await markReplied(replyKey);
@@ -522,11 +569,12 @@ async function handleBlueskyReply(notification) {
         }
 
         // Generate the reply
-        const generatedReply = await generateReply(originalPost, notification.record.text);
-        if (!generatedReply) {
+        const generated = await generateReplyWithModel(originalPost, notification.record.text);
+        if (!generated) {
             debug('Failed to generate reply');
             return;
         }
+        const generatedReply = generated.text;
 
         // In debug mode, just log what would have been posted
         if (process.env.DEBUG_MODE === 'true') {
@@ -542,7 +590,7 @@ async function handleBlueskyReply(notification) {
                 id: debugId(),
                 content: generatedReply,
                 context: originalPost,
-                model: getReplyModel()
+                model: generated.model
             });
             // Still store that we "replied" to prevent duplicate debug logs
             await markReplied(replyKey);
@@ -590,7 +638,7 @@ async function handleBlueskyReply(notification) {
             id: postedReply.uri || notification.uri,
             content: generatedReply,
             context: originalPost,
-            model: getReplyModel()
+            model: generated.model
         });
         await markReplied(replyKey, { permanent: true });
         debug('Successfully replied to Bluesky post', 'info', { replyKey });

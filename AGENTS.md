@@ -6,7 +6,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 A serverless social media bot that generates original posts with **Markov chain**
 text generation and posts them to **Mastodon** and **Bluesky**. It can also
-generate **AI-powered replies** (via Cloudflare Workers AI — Llama 3.3 70B) to mentions/replies it
+generate **AI-powered replies** (via Cloudflare Workers AI — DeepSeek V4.1 Flash, Llama 3.3 70B as backup) to mentions/replies it
 receives. It runs on **Cloudflare Workers**, triggered on a cron schedule and via
 HTTP endpoints, and persists state in **Cloudflare KV**.
 
@@ -63,7 +63,8 @@ HTTP endpoints, and persists state in **Cloudflare KV**.
   dedupe by content** (keyed by a content hash, with a `platforms` array), so the
   same text sent to both platforms is one record; replies are keyed per
   `platform:id`. Each record carries a `model` label (`markov` for posts, the
-  Workers AI model id for replies via `getReplyModel()`) so votes stay comparable
+  id of the model that actually wrote a reply, returned by
+  `generateReplyWithModel()`, or `canned`) so votes stay comparable
   across model swaps. Votes are a single label per item (`1`/`0`/`-1`) set via
   `/api/vote` (posts vote by `id`=hash; replies also need `platform`). `listFeedback`
   paginates KV so newest items aren't dropped. When adding a new place the bot emits
@@ -148,8 +149,8 @@ of ESM + Jest. Run individual tests with, e.g.,
 - Required: `MASTODON_API_URL`, `MASTODON_ACCESS_TOKEN`, `BLUESKY_API_URL`,
   `BLUESKY_USERNAME`, `BLUESKY_PASSWORD`. Replies use the Workers AI `AI` binding
   (declared in `wrangler.toml`) — no reply API key. `initAI(env.AI)` runs in
-  `setupEnvironment`; model/params come from `WORKERS_AI_MODEL` / `AI_MAX_TOKENS`
-  / `AI_TEMPERATURE` (plain vars, read via `process.env`).
+  `setupEnvironment`; model/params come from `WORKERS_AI_MODEL` /
+  `WORKERS_AI_FALLBACK_MODEL` / `AI_MAX_TOKENS` / `AI_TEMPERATURE` (plain vars, read via `process.env`).
 - Optional tuning: `MARKOV_STATE_SIZE`, `MARKOV_MIN_CHARS`, `MARKOV_MAX_CHARS`,
   `MARKOV_MAX_TRIES`, `MASTODON_SOURCE_ACCOUNTS`, `BLUESKY_SOURCE_ACCOUNTS`,
   `EXCLUDED_WORDS`, `DEBUG_MODE`, `DEBUG_LEVEL`.
@@ -194,9 +195,11 @@ of ESM + Jest. Run individual tests with, e.g.,
   return `{ response }`; others (Gemma 4, anything reporting `…-external`) return an
   OpenAI-style `{ choices: [{ message: { content } }] }`. `extractReplyText()` handles
   both — keep it that way when swapping models, or replies silently vanish.
-- **Thinking-mode models** (e.g. Gemma 4) spend the token budget reasoning before
-  answering: with a low `AI_MAX_TOKENS` they hit the cap mid-thought and return empty
-  content. The default model is deliberately a non-reasoning instruct model.
+- **Reasoning must stay off** (`NO_THINKING` in `replies.js`). With it on, models hit
+  `AI_MAX_TOKENS` mid-thought and return empty content. Both switches are sent because
+  DeepSeek reads `reasoning_effort` and Gemma 4 only reads `chat_template_kwargs`.
+- **DeepSeek ids are dated and get retired.** There is no supported "latest" id. See
+  "Keeping the DeepSeek id current" in the README for the places to change.
 - `wrangler dev` binds the **preview** KV namespaces, which are separate from
   production. Local posts/corpus are invisible to the deployed Worker and vice versa.
 - Wrangler authenticates from **shell env vars**, not `.dev.vars` (which only feeds

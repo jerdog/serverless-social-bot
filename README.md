@@ -16,10 +16,10 @@ A serverless bot that generates and posts content using Markov chain text genera
 - Extensible for additional platforms
 
 ### AI-Powered Reply Generation
-- Generates witty, contextual replies using Cloudflare Workers AI (Llama 3.3 70B)
+- Generates witty, contextual replies using Cloudflare Workers AI (DeepSeek V4.1 Flash)
 - Replies to Mastodon mentions and to Bluesky replies on the bot's own posts
 - Replies once per notification (tracked in KV, so re-running is safe)
-- Falls back to a short canned line if the model is unavailable
+- Falls back to a second model, then to a short canned line, if the model is unavailable
 - Test endpoint (`/test-reply`) for trying replies before posting
 - Configurable model, token budget, and temperature
 
@@ -47,29 +47,37 @@ A serverless bot that generates and posts content using Markov chain text genera
 - `MARKOV_MAX_TRIES` - Maximum attempts to generate valid post (default: 100)
 - `POST_PROBABILITY` - Chance (0-1) that each run posts (default: 0.3). Set to `1` to always post — handy for testing with `DEBUG_MODE=true`.
 - `REPLY_MAX_AGE_HOURS` - Ignore notifications older than this (default: 24). Both platforms keep notifications in the list forever, so without a cutoff the bot can answer very old mentions.
-- `WORKERS_AI_MODEL` - Workers AI model for replies (default: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`)
-- `AI_MAX_TOKENS` - Max tokens per generated reply (default: 200; raise to ~2000 only for thinking-mode models)
+- `WORKERS_AI_MODEL` - Workers AI model for replies (default: `@cf/deepseek-ai/deepseek-v4.1-flash-1214`)
+- `WORKERS_AI_FALLBACK_MODEL` - Model tried when the main one fails or returns nothing (default: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`)
+- `AI_MAX_TOKENS` - Max tokens per generated reply (default: 200)
 - `AI_TEMPERATURE` - Sampling temperature for replies (default: 0.7)
 
 ## Reply Generation (Workers AI)
 
 Replies are generated with [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/)
 through the `AI` binding declared in `wrangler.toml` — there is **no external API
-key**. The default model is **Llama 3.3 70B**
-(`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): a 70B model quantized to fp8 and
-optimized for speed, so replies keep large-model quality while staying fast.
+key**. The default model is **DeepSeek V4.1 Flash**
+(`@cf/deepseek-ai/deepseek-v4.1-flash-1214`), which needs the Workers Paid plan.
+If it errors or returns nothing, the bot asks **Llama 3.3 70B**
+(`WORKERS_AI_FALLBACK_MODEL`) instead. Only when both fail does it back off
+exponentially and post a short canned line.
 
 A compact system prompt keeps input tokens low, `AI_MAX_TOKENS` is 200 (a quip is
-~100 tokens), and `AI_TEMPERATURE` sits at 0.7 for wit without drift. If a call
-fails (e.g. capacity limits), the bot backs off exponentially and returns a short
-fallback line.
+~100 tokens), and `AI_TEMPERATURE` sits at 0.7 for wit without drift.
 
-**Why not a reasoning model?** Models with a built-in *thinking mode* (e.g. Gemma 4,
-`@cf/google/gemma-4-26b-a4b-it`) spend their token budget reasoning **before**
-emitting an answer. For a one-line quip that's wasted: they need ~2000 output
-tokens instead of ~100, cost several times more per reply, and return **empty
-content** if the cap is hit mid-thought. The code still supports them — swap
-`WORKERS_AI_MODEL` and raise `AI_MAX_TOKENS` to ~2000 if you want to compare.
+**Reasoning is switched off** on every call (`reasoning_effort: 'none'` plus
+`chat_template_kwargs.enable_thinking: false`; models differ in which one they
+read). With it on, a model can spend all 200 tokens thinking and return **empty
+content**.
+
+**Keeping the DeepSeek id current.** Cloudflare publishes DeepSeek as dated
+releases and retires the old ones, sometimes with an alias to the new one and
+sometimes with a hard failure. There is no supported "latest" id: the undated
+`deepseek-v4.1-flash` answers but is undocumented and trails the newest release.
+To move to a new release, change the id in `wrangler.toml`,
+`wrangler.toml.example`, `DEFAULT_AI_MODEL` in `replies.js`, the test, and this
+section. Deprecations are announced in the
+[Workers AI changelog](https://developers.cloudflare.com/changelog/product/workers-ai/).
 
 Every reply is tagged on the [dashboard](#feedback-dashboard) with the model that
 produced it, so you can upvote/downvote across model swaps and see which one your
@@ -420,7 +428,8 @@ Set `DEBUG_MODE=true` and `DEBUG_LEVEL=verbose`, then match the log line:
 | `Already replied to this notification` | Deduped via KV; delete the `replied:*` key to retry |
 | `Skipping notification older than the reply cutoff` | Older than `REPLY_MAX_AGE_HOURS`; raise it to answer older mentions |
 | `Bluesky auth failed` (with `body`) | Credentials — use a handle (lowercase) or email plus an **App Password** |
-| `No reply generated from Workers AI` | The log reports `finishReason` and content lengths; `finish_reason: 'length'` means the model hit `AI_MAX_TOKENS` before answering |
+| `No reply generated from Workers AI` | The log reports `finishReason` and content lengths; `finish_reason: 'length'` means the model hit `AI_MAX_TOKENS` before answering. The fallback model is tried next |
+| `Workers AI call failed` | The log names the model and error; "deprecated" means its id was retired, so bump it. Replies come from the fallback model meanwhile |
 | `No tweets found in KV storage` | Harmless — the Markov corpus is empty in *that* environment; the bot falls back to live timelines |
 
 **Environment gotcha:** `wrangler dev` uses the *preview* KV namespaces, which are
