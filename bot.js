@@ -360,11 +360,11 @@ const cleanAll = (texts) => texts.map(cleanText).filter(text => text.length > 0)
 
 // Fetch each account separately so one bad handle doesn't lose the others.
 async function fetchFromAccounts(accounts, fetchAccount) {
-    const results = await Promise.all(accounts.map(async (account) => {
+    const results = await Promise.all(accounts.map(async (account, index) => {
         try {
             return await fetchAccount(account);
         } catch (error) {
-            debug(`Error fetching source account ${account}: ${error.message}`, 'error');
+            debug(`Error fetching source account ${index + 1} of ${accounts.length}: ${error.message}`, 'error');
             return [];
         }
     }));
@@ -414,8 +414,8 @@ async function fetchRecentPosts() {
         
         const { mastodonSourceAccounts, blueskySourceAccounts } = CONFIG;
         debug('Fetching source posts', 'info', {
-            mastodon: mastodonSourceAccounts.length > 0 ? mastodonSourceAccounts : 'public timeline',
-            bluesky: blueskySourceAccounts.length > 0 ? blueskySourceAccounts : 'home timeline'
+            mastodon: mastodonSourceAccounts.length > 0 ? `${mastodonSourceAccounts.length} account(s)` : 'public timeline',
+            bluesky: blueskySourceAccounts.length > 0 ? `${blueskySourceAccounts.length} account(s)` : 'home timeline'
         });
 
         try {
