@@ -10,6 +10,11 @@ generate **AI-powered replies** (via Cloudflare Workers AI — DeepSeek V4.1 Fla
 receives. It runs on **Cloudflare Workers**, triggered on a cron schedule and via
 HTTP endpoints, and persists state in **Cloudflare KV**.
 
+**This bot is live, with no staging.** `DEBUG_MODE` is `"false"` in `wrangler.toml` and the cron posts to real
+Mastodon and Bluesky accounts every 2 hours. A merge to `main` deploys, so any change to posting or replying is
+public from the next run. To silence it, set `DEBUG_MODE = "true"` and deploy, or remove the cron in the
+Cloudflare dashboard for an immediate stop.
+
 - Runtime: Cloudflare Workers (`nodejs_compat_v2`), Node.js `>=20.5.0` for tooling.
 - **The module graph is acyclic** and layers cleanly; keep it that way. Leaves:
   `log.js`, `text.js`, `dashboard.js` → `kv.js`, `social.js` → `feedback.js`,
@@ -33,6 +38,7 @@ HTTP endpoints, and persists state in **Cloudflare KV**.
 | `log.js` | Leaf logging module (`debug`, `LOG_LEVELS`); dependency-free so any module can import it without cycles. |
 | `social.js` | All Mastodon/Bluesky transport: request helpers (statuses, records, notifications, mark-seen) plus `getBlueskyAuth()` and its session cache. Centralizes host resolution and auth headers. |
 | `text.js` | Small composable text helpers (`stripHtml`, `stripMentions`, `normalizeWhitespace`). |
+| `docs/architecture.md` | Diagrams: system, modules, post and reply flows, KV layout, access, deploys. |
 | `assets/tweets.txt` | Local sample corpus used by tests. |
 | `tests/` | Jest tests: `bot.test.js`, `markov.test.js`, `replies.test.js`, `feedback.test.js`, `text.test.js`, `dashboard.test.js`, plus `setup.js`. |
 | `scripts/deploy.sh` / `scripts/dev.sh` | Deploy / run `wrangler dev` against a specific Cloudflare account. |
@@ -44,6 +50,9 @@ HTTP endpoints, and persists state in **Cloudflare KV**.
 | `wrangler.toml` | Worker config: cron trigger, `[ai]` binding, `[vars]`, and two KV namespace bindings. |
 
 ## Architecture & data flow
+
+Diagrams of all of this are in [`docs/architecture.md`](docs/architecture.md). Update them in the same change as
+the code they describe.
 
 - **Environment bridging:** the Worker receives config through the `env` binding.
   `setupEnvironment(env)` in `worker.js` copies those values into a global
@@ -72,15 +81,18 @@ HTTP endpoints, and persists state in **Cloudflare KV**.
 - **Config object:** `loadConfig()` in `bot.js` validates required env vars and
   builds the module-global `CONFIG`. Call it before anything that reads `CONFIG`.
 - **Posting flow:** `main()` → random gate (`POST_PROBABILITY`, default 0.3) →
-  `fetchTextContent()` (source tweets + live timeline posts) → `generatePost()`
-  (Markov) → `postToSocialMedia()`.
+  `fetchTextContent()` (source tweets + the Mastodon public timeline + the bot's Bluesky home timeline) → `generatePost()`
+  (Markov) → `postToSocialMedia()`. `MASTODON_SOURCE_ACCOUNTS` and `BLUESKY_SOURCE_ACCOUNTS` are parsed and
+  logged but do **not** affect what is fetched.
 - **Reply flow:** `checkNotifications()` (in `replies.js`) polls Mastodon/Bluesky
   notifications → `handleMastodonReply` / `handleBlueskyReply` in `replies.js` →
   `generateReply()` (Workers AI via the `AI` binding) → post + mark handled in KV.
   There is no probability gate or excluded-words filter on replies, but
   notifications older than `REPLY_MAX_AGE_HOURS` (default 24) are skipped. The
   real gate on Bluesky is that `notification.reasonSubject` must match a post the
-  bot stored in `POSTS_KV`. Each handled notification is deduped by a
+  bot stored in `POSTS_KV`. On Mastodon the mention must itself be a reply: one that starts a new thread has no
+  parent post to look up, so it gets no answer. If the Mastodon notification call fails, Bluesky is not checked
+  on that run. Each handled notification is deduped by a
   `replied:<platform>:<id>` KV key — written with **no expiry** once a reply is
   actually posted (platforms keep notifications forever, so an expiring marker
   means re-replying), and with a 24h TTL for transient skips.
@@ -126,6 +138,10 @@ because the Worker's Workers AI binding requires account auth even under
 Tests use `NODE_OPTIONS=--experimental-vm-modules` (set by the npm script) because
 of ESM + Jest. Run individual tests with, e.g.,
 `NODE_OPTIONS=--experimental-vm-modules npx jest tests/markov.test.js`.
+
+**Merging to `main` deploys to the live bot.** Cloudflare Workers Builds runs `npm run lint && npm test` and then
+deploys; a failed build leaves the running version in place. Its settings live in the Cloudflare dashboard, not
+here. Publishing a GitHub release also deploys, through `publish.yml`.
 
 ## Conventions
 
@@ -176,7 +192,7 @@ of ESM + Jest. Run individual tests with, e.g.,
   `Authorization` headers. Successful sessions are memoized for 50 minutes, keyed by
   identifier.
 - **New outbound calls belong in `social.js`**, not inline `fetch` in a feature
-  module — that is how host resolution drifted before (one call site hardcoded
+  module (the two timeline reads in `bot.js` and the URL lookup in `replies.js` predate this) — that is how host resolution drifted before (one call site hardcoded
   `bsky.social`, others skipped the default).
 - **`dashboard.js` is one template literal**, inline script included, so that script can't
   use backticks, `${` or unescaped backslashes. Put stored text in with `textContent`
@@ -214,4 +230,8 @@ of ESM + Jest. Run individual tests with, e.g.,
 - Run `npm run lint` and `npm test` before finishing; both must pass.
 - Do not introduce a build step, a framework, or new heavy dependencies without
   being asked — this is intentionally a small, dependency-light Worker.
+- Work on a `claude/<topic>` branch cut from the latest `main`, and say which one. Open a PR or merge only when
+  asked, and never force-push.
+- Never share a KV namespace with the other bots (`pop-punk-bluesky`, `bluesky-grunge-bot`).
+- Update this file, the README and `docs/architecture.md` when behavior or commands change.
 - Never post to live social accounts from tests or local runs; rely on `DEBUG_MODE`.

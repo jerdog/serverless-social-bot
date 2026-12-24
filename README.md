@@ -2,6 +2,17 @@
 
 A serverless bot that generates and posts content using Markov chain text generation across multiple social media platforms (Mastodon, Bluesky). Built using Cloudflare Workers.
 
+```mermaid
+flowchart LR
+  cron["Cron, every 2 hours"] --> post{"30% chance"}
+  post -->|post| markov["Markov chain over the corpus<br/>and live timelines"] --> both["Mastodon + Bluesky"]
+  cron --> check["Check notifications"] --> ai["Workers AI<br/>writes a reply"] --> both
+  both --> kv["Saved to KV"] --> dash["Dashboard: vote on it"]
+```
+
+[docs/architecture.md](docs/architecture.md) has the full set of diagrams: every flow, the modules, what is
+stored where, who can reach which route, and how a change goes live.
+
 ## Features
 
 ### Content Generation
@@ -17,7 +28,7 @@ A serverless bot that generates and posts content using Markov chain text genera
 
 ### AI-Powered Reply Generation
 - Generates witty, contextual replies using Cloudflare Workers AI (DeepSeek V4.1 Flash)
-- Replies to Mastodon mentions and to Bluesky replies on the bot's own posts
+- Replies to Mastodon mentions made inside a thread, and to Bluesky replies on the bot's own posts
 - Replies once per notification (tracked in KV, so re-running is safe)
 - Falls back to a second model, then to a short canned line, if the model is unavailable
 - Test endpoint (`/test-reply`) for trying replies before posting
@@ -36,11 +47,10 @@ A serverless bot that generates and posts content using Markov chain text genera
 
 ### Optional Environment Variables
 
-- `MASTODON_SOURCE_ACCOUNTS` - Mastodon accounts to source content from
-- `BLUESKY_SOURCE_ACCOUNTS` - Bluesky accounts to source content from
-- `EXCLUDED_WORDS` - Words to exclude from generated content and replies
+- `MASTODON_SOURCE_ACCOUNTS`, `BLUESKY_SOURCE_ACCOUNTS` - Read and logged, but **not used yet**: the bot learns from the stored corpus, the Mastodon public timeline and its own Bluesky home timeline
+- `EXCLUDED_WORDS` - Words removed from the text posts are generated from (replies are not filtered)
 - `DEBUG_MODE` - When set to 'true', prevents actual posting and enables detailed logging
-- `DEBUG_LEVEL` - Debug log level (verbose/info/error)
+- `DEBUG_LEVEL` - Log level: `verbose`, `info` (default), `warn` or `error`
 - `MARKOV_STATE_SIZE` - Markov chain state size (default: 2)
 - `MARKOV_MIN_CHARS` - Minimum characters in generated post (default: 100)
 - `MARKOV_MAX_CHARS` - Maximum characters in generated post (default: 280)
@@ -212,9 +222,9 @@ the `POSTS_KV` namespace under a `feedback:` prefix. Visit `/dashboard` in a
 browser to review that content and **upvote** or **downvote** each item, building
 a labeled dataset you can use to tune the model over time:
 
-- **Posts** (Markov output) — downvoted examples flag corpus/source accounts to
+- **Posts** (Markov output) — downvoted examples flag corpus entries to
   prune; upvoted examples are candidates to promote into the source corpus.
-- **Replies** (Workers AI / Gemma output) — upvoted replies make good few-shot
+- **Replies** (Workers AI output) — upvoted replies make good few-shot
   examples for the reply prompt (or a fine-tuning set); the original post is
   stored as context.
 
@@ -260,29 +270,49 @@ The Linux Cloudflare build and CI run `npm ci`, which requires a **complete**
 dependency). Cloudflare's build image falls back to that wasm variant, so if a
 pruned lock is committed the build fails with `Missing: @emnapi/... from lock file`.
 
-When changing dependencies, keep the lockfile complete by either:
+When changing dependencies, **regenerate the lockfile on Linux** (CI, a container, or
+`docker run --rm -v "$PWD":/w -w /w node:24 npm install`).
 
-- **Regenerating the lockfile on Linux** (CI, a container, or `docker run --rm -v "$PWD":/w -w /w node:22 npm install`), or
-- Setting **`NPM_CONFIG_OMIT=optional`** as a build environment variable in the
-  Cloudflare Workers **Build** settings. The build never runs the test suite, so
-  omitting optional native packages there is safe and makes `npm ci` immune to lock
-  pruning. **Do not** put `omit=optional` in `.npmrc` — it breaks `npm test`, because
-  jest's file resolver uses an optional native binding.
+**Do not omit optional dependencies**, either with `omit=optional` in `.npmrc` or `NPM_CONFIG_OMIT=optional` in the
+Workers Builds settings. The build runs the tests before it deploys, and jest's file resolver needs an optional
+native binding, so every deploy would fail.
 
 CI (`npm ci` in GitHub Actions) is the guardrail: if a pruned lock is pushed, CI
 goes red before the deploy build does.
 
 ## Deployment
 
-1. Configure your environment variables in Cloudflare:
+**The live bot deploys itself.** Cloudflare Workers Builds watches `main`: each merge runs
+`npm run lint && npm test` and deploys if they pass. A failed build leaves the running version in place. There is
+no staging, so a merge is live at the next cron run. Publishing a GitHub release deploys too, after publishing the
+package to npm.
+
+To set up a copy of your own:
+
+1. Create the two KV namespaces and put their ids in `wrangler.toml`, replacing the ones there:
    ```bash
-   wrangler secret put MASTODON_ACCESS_TOKEN
-   # Repeat for other secrets
+   npx wrangler kv namespace create SOURCE_TWEETS
+   npx wrangler kv namespace create POSTS_KV
+   # and once more each with --preview, for the preview_id values
    ```
 
-2. Deploy to Cloudflare Workers:
+2. Set the secrets:
+   ```bash
+   npx wrangler secret put MASTODON_ACCESS_TOKEN
+   npx wrangler secret put BLUESKY_USERNAME
+   npx wrangler secret put BLUESKY_PASSWORD
+   npx wrangler secret put EXCLUDED_WORDS            # optional
+   ```
+   `MASTODON_API_URL` and `BLUESKY_API_URL` are plain values under `[vars]` in `wrangler.toml`.
+
+3. Deploy, then turn on [Cloudflare Access](#access-control) straight away:
    ```bash
    npm run deploy       # deploys with whatever account wrangler is logged into
+   ```
+
+4. Upload source text, one entry per line. Add `-H "X-Append: false"` to replace the corpus instead:
+   ```bash
+   cloudflared access curl "$URL/upload-tweets" -X POST --data-binary @tweets.txt
    ```
 
 ### Deploying to a specific Cloudflare account
@@ -313,17 +343,20 @@ token and find the account id.
 
 - The bot posts with probability `POST_PROBABILITY` (default 30%) each time it runs
 - When posting, it will attempt to post to both Mastodon and Bluesky
-- Generated content is based on source content from specified accounts
+- Generated content is based on the uploaded corpus, the Mastodon public timeline and the bot's Bluesky home timeline
 - Content is filtered to remove excluded words
 - Debug logs show the random percentage and whether a post was attempted
 
 ## Development
 
-- Written in JavaScript
-- Uses Cloudflare Workers for serverless execution
-- Stores source content in Cloudflare KV
-- Implements Markov chain text generation
-- Supports multiple social media platforms
+```bash
+npm test             # Jest
+npm run lint         # ESLint; lint:fix to apply fixes
+npm run dev          # local Worker, with preview KV
+```
+
+Plain JavaScript, no build step. [AGENTS.md](AGENTS.md) has the conventions and known pitfalls, and
+[docs/architecture.md](docs/architecture.md) the module map.
 
 ## Reply Behavior
 
@@ -335,7 +368,8 @@ notification passes the checks below, the bot replies.
 1. Skips if the notification is older than `REPLY_MAX_AGE_HOURS` (default 24).
 2. Skips if already handled (KV key `replied:mastodon:<notification id>`).
 3. Looks up the post being replied to (memory cache → KV → Mastodon API).
-4. Skips if the mention is on one of the bot's own posts (avoids self-conversation).
+   A mention that starts a new thread has no such post, so it is skipped.
+4. Skips if the bot wrote the mention itself (avoids self-conversation).
 5. Generates a reply and posts it as `@user <reply>`, threaded to the mention.
 
 **Bluesky** — processes `reply` notifications:
