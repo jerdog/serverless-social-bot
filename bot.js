@@ -653,9 +653,9 @@ async function main(env) {
                 maxTries: CONFIG.markovMaxTries
             },
             postProbability: CONFIG.postProbability,
-            mastodonAccounts: CONFIG.mastodonSourceAccounts,
-            blueskyAccounts: CONFIG.blueskySourceAccounts,
-            excludedWords: CONFIG.excludedWords
+            mastodonAccounts: CONFIG.mastodonSourceAccounts.length,
+            blueskyAccounts: CONFIG.blueskySourceAccounts.length,
+            excludedWords: CONFIG.excludedWords.length
         });
 
         // Post only some of the time (POST_PROBABILITY, default 0.3).
