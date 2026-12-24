@@ -7,7 +7,7 @@ main = "worker.js"
 # Compatibility date for Workers runtime features
 compatibility_date = "2024-11-06"
 
-# Workers AI binding (used for reply generation with Gemma 4)
+# Workers AI binding (used for reply generation)
 [ai]
 binding = "AI"
 
@@ -20,7 +20,8 @@ BLUESKY_API_URL = "https://bsky.social"
 BLUESKY_USERNAME = "your.handle.bsky.social"
 BLUESKY_PASSWORD = "your_app_password"
 DEBUG_MODE = "false"
-WORKERS_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # optional; this is the default
+WORKERS_AI_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1214"  # optional; this is the default
+WORKERS_AI_FALLBACK_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # optional; this is the default
 AI_MAX_TOKENS = "200"    # optional
 AI_TEMPERATURE = "0.7"   # optional
 

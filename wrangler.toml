@@ -10,7 +10,7 @@ crons = ["0 */2 * * *"]  # Run every 2 hours
 command = "npm install"
 
 [ai]
-binding = "AI"   # Workers AI binding, used for reply generation (Gemma 4)
+binding = "AI"   # Workers AI binding, used for reply generation
 
 [vars]
 DEBUG_MODE = "false"  # change this to start publishing live
@@ -23,7 +23,8 @@ POST_PROBABILITY = "0.3"  # chance each run posts (0-1); set to "1" to always po
 REPLY_MAX_AGE_HOURS = "24"  # ignore notifications older than this (they stay in the list forever)
 MASTODON_API_URL = "https://hachyderm.io"
 BLUESKY_API_URL = "https://bsky.social"
-WORKERS_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # quippy replies, no thinking-mode tax
+WORKERS_AI_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1214"  # dated release; bump when Cloudflare ships a newer one
+WORKERS_AI_FALLBACK_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # used when the main model fails
 AI_MAX_TOKENS = "200"   # a one-line quip; no reasoning tokens to budget for
 AI_TEMPERATURE = "0.7"  # a bit of wit without going off the rails
 NPM_CONFIG_OMIT = "optional"

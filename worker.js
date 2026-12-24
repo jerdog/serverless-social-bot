@@ -42,6 +42,7 @@ async function setupEnvironment(env) {
             POST_PROBABILITY: env.POST_PROBABILITY || '',
             REPLY_MAX_AGE_HOURS: env.REPLY_MAX_AGE_HOURS || '',
             WORKERS_AI_MODEL: env.WORKERS_AI_MODEL || '',
+            WORKERS_AI_FALLBACK_MODEL: env.WORKERS_AI_FALLBACK_MODEL || '',
             AI_MAX_TOKENS: env.AI_MAX_TOKENS || '',
             AI_TEMPERATURE: env.AI_TEMPERATURE || ''
         };
