@@ -215,12 +215,34 @@ active button again clears it. **Posts are deduplicated by content** — the sam
 generated text sent to both Mastodon and Bluesky shows as **one card** with both
 platform badges (replies stay per-platform). Every item is also tagged with the
 model that produced it (`markov` for posts, the Workers AI model id for replies)
-and shown as a badge, so your votes stay comparable across model swaps. The header
-has **Refresh** (reload latest) and **Clear all** (wipe records) buttons. Export
+and shown as a badge, so your votes stay comparable across model swaps.
+
+The page has an overview, a **Posts & replies** list you can search and filter by
+kind, rating and model (25 at a time, with **Show more**), a **Votes by model**
+table, and **Manage data**, where **Delete all records** wipes everything after a
+confirmation. **Refresh** at the top reloads the latest. It follows your light or
+dark setting, fits a phone, and works by keyboard alone. Export
 the raw labels any time via `GET /api/feedback`.
 
-> Note: like the other endpoints, the dashboard is currently unauthenticated —
-> put it behind Cloudflare Access (or add a token check) before exposing it publicly.
+### Access control
+
+The Worker itself does **not** authenticate any endpoint. In production the whole
+Worker, preview URLs included, sits behind
+[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/):
+the `serverless-social-bot admin` application in Zero Trust allows only the
+owner's email. Sign in at `/dashboard` to use it. Cron runs don't go through Access.
+
+To call a live endpoint from a terminal, sign in with
+[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/):
+
+```bash
+URL=https://<your-worker>.workers.dev
+cloudflared access login "$URL"
+cloudflared access curl "$URL/upload-tweets"
+```
+
+> **If you deploy your own copy, turn on Access first.** Without it anyone can
+> trigger a post, replace the source corpus, or wipe the feedback records.
 
 ## Updating dependencies
 
