@@ -247,13 +247,13 @@ the raw labels any time via `GET /api/feedback`.
 
 ### Access control
 
-The Worker itself does **not** authenticate any endpoint. In production the whole
-Worker, preview URLs included, sits behind
-[Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/):
-the `serverless-social-bot admin` application in Zero Trust allows only the
-owner's email. Sign in at `/dashboard` to use it. Cron runs don't go through Access.
+The Worker itself does **not** authenticate any endpoint. When you deploy
+your own copy, **turn on [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+before anything else**, preview URLs included. Without it anyone can
+trigger a post, replace the source corpus, or wipe the feedback records. Cron runs
+don't go through Access.
 
-To call a live endpoint from a terminal, sign in with
+To call an endpoint behind Access from a terminal, sign in with
 [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/):
 
 ```bash
@@ -261,9 +261,6 @@ URL=https://<your-worker>.workers.dev
 cloudflared access login "$URL"
 cloudflared access curl "$URL/upload-tweets"
 ```
-
-> **If you deploy your own copy, turn on Access first.** Without it anyone can
-> trigger a post, replace the source corpus, or wipe the feedback records.
 
 ## Updating dependencies
 
@@ -285,10 +282,8 @@ goes red before the deploy build does.
 
 ## Deployment
 
-**The live bot deploys itself.** Cloudflare Workers Builds watches `main`: each merge runs
-`npm run lint && npm test` and deploys if they pass. A failed build leaves the running version in place. There is
-no staging, so a merge is live at the next cron run. Publishing a GitHub release deploys too, after publishing the
-package to npm.
+**A merge to `main` deploys to the live bot.** There is no staging, so it is live at the next cron run. Publishing a
+GitHub release deploys too, after publishing the package to npm.
 
 To set up a bot of your own, follow [docs/make-your-own.md](docs/make-your-own.md).
 

@@ -112,10 +112,9 @@ the code they describe.
 - `POST /api/vote` — set a vote: `{ type, id, vote }` (replies also need `platform`), `vote` ∈ `{1,0,-1}`.
 - `POST /api/feedback/clear` — delete all feedback records.
 
-The Worker checks no credentials on any endpoint. Production relies entirely on the
-`serverless-social-bot admin` Cloudflare Access application (configured in Zero
-Trust, not in `wrangler.toml`), which covers the whole Worker and its preview URLs.
-Never remove or bypass it without adding auth in code: `POST /run` publishes publicly.
+The Worker checks no credentials on any endpoint. Anything that protects it, such as
+Cloudflare Access, is set up outside this repo. Never assume a route is safe because of code
+here: `POST /run` publishes publicly.
 
 ## Commands
 
@@ -142,9 +141,7 @@ Tests use `NODE_OPTIONS=--experimental-vm-modules` (set by the npm script) becau
 of ESM + Jest. Run individual tests with, e.g.,
 `NODE_OPTIONS=--experimental-vm-modules npx jest tests/markov.test.js`.
 
-**Merging to `main` deploys to the live bot.** Cloudflare Workers Builds runs `npm run lint && npm test` and then
-deploys; a failed build leaves the running version in place. Its settings live in the Cloudflare dashboard, not
-here. Publishing a GitHub release also deploys, through `publish.yml`.
+**Merging to `main` deploys to the live bot.** Publishing a GitHub release also deploys, through `publish.yml`.
 
 ## Conventions
 

@@ -187,15 +187,14 @@ The Bluesky session is cached in memory for 50 minutes, not in KV.
 
 ```mermaid
 flowchart LR
-  anyone["Anyone else"] --> access{{"Cloudflare Access<br/>whole Worker and previews"}}
-  owner["Owner's email"] --> access
+  anyone["Any request"] --> access{{"Cloudflare Access,<br/>if you turn it on"}}
   access -->|refused| no["Sign-in page"]
   access -->|allowed| all["Every route: /dashboard, /run,<br/>/check-replies, /upload-tweets, /api/*"]
   cron["Cron"] -->|"does not use Access"| jobs["Post and reply jobs"]
 ```
 
-**The Worker checks no credentials itself.** Access is the only thing between the public and `POST /run`, which
-publishes. Its rules live in Cloudflare Zero Trust, not in this repo.
+**The Worker checks no credentials itself.** Without [Access](make-your-own.md) in front, anyone can call
+`POST /run`, which publishes. Access rules live in Cloudflare Zero Trust, not in this repo.
 
 ## From a change to the live bot
 
@@ -203,7 +202,7 @@ publishes. Its rules live in Cloudflare Zero Trust, not in this repo.
 flowchart LR
   branch["Push a branch"] --> ci["GitHub Actions:<br/>lint and tests"]
   ci --> pr["Pull request"] --> merge["Merge to main"]
-  merge --> build["Cloudflare Workers Builds:<br/>lint and tests"]
+  merge --> build["Automatic deploy:<br/>lint and tests"]
   build -->|pass| live["Deployed: live bot"]
   build -->|fail| old["Previous version<br/>keeps running"]
   release["GitHub release<br/>from main"] --> publish["publish.yml: tests, npm publish,<br/>then wrangler deploy"]
