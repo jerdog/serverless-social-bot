@@ -5,7 +5,8 @@ const html = renderDashboard();
 
 describe('dashboard page', () => {
     test('inline script survives the template literal and parses', () => {
-        const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+        const script = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
+        expect(script).toContain('castVote');
         expect(() => new Function(script)).not.toThrow();
     });
 
